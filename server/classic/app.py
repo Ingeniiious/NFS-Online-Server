@@ -384,6 +384,24 @@ class ClassicOnlineApplication:
         with prelogin._connections_lock:
             return sum(1 for peer in prelogin._connections.values() if peer.authenticated and peer.persona_selected)
 
+    @staticmethod
+    def _online_accounts(prelogin) -> list[str]:
+        """ExA Cup: WHICH accounts those are (their account names, sorted, once each), so the
+        ExA Cup api counts a player who is in this lobby AND in free roam once, and can tell
+        how long each account played. A ticket account's name is "x" + 24 hex characters of
+        a hash of the ExA Cup account id (classic/exa_ticket.py), never the person's name.
+        The status file stays on this host (0600); only the ExA Cup free-roam hub reads it."""
+        names: set[str] = set()
+        with prelogin._connections_lock:
+            for peer in prelogin._connections.values():
+                if not (peer.authenticated and peer.persona_selected):
+                    continue
+                account = getattr(getattr(peer, "auth", None), "account", None)
+                name = getattr(account, "account_name", None)
+                if isinstance(name, str) and name:
+                    names.add(name)
+        return sorted(names)
+
     def _runtime_status_snapshot(self) -> dict[str, object]:
         return {
             "component": "classic",
@@ -391,6 +409,7 @@ class ClassicOnlineApplication:
                 "underground2": {
                     "enabled": bool(self.enable_u2),
                     "online": self._online_count(self.u2.prelogin) if self.enable_u2 else 0,
+                    "accounts": self._online_accounts(self.u2.prelogin) if self.enable_u2 else [],
                     "rooms": (
                         self._u2_live_room_snapshot()
                     ),
@@ -398,6 +417,7 @@ class ClassicOnlineApplication:
                 "most_wanted": {
                     "enabled": bool(self.enable_mw),
                     "online": self._online_count(self.mw.prelogin) if self.enable_mw else 0,
+                    "accounts": self._online_accounts(self.mw.prelogin) if self.enable_mw else [],
                     "rooms": (
                         self.mw.sessions.status_snapshot() if self.enable_mw else []
                     ),
