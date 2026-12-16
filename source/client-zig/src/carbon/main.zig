@@ -8,12 +8,13 @@ const state = @import("state.zig");
 const online = @import("online.zig");
 const mad = @import("mad.zig");
 const virus = @import("virus.zig");
+const login_hook = @import("login_hook.zig");
 const c = win.c;
 var started = false;
 
 fn mainThread(_: c.LPVOID) callconv(.winapi) c.DWORD {
     logger.init(state.self_module, "net_carbon.log");
-    logger.line("net_carbon 0.2.21 initialization thread entered", .{});
+    logger.line("net_carbon 0.2.22-exa1 initialization thread entered", .{});
     _ = config.loadIni(state.self_module, "net_carbon.ini", @as(void, {}), state.applyConfig);
     logger.setEnabled(state.log_enabled);
     logger.line("net_carbon network={} plasma={s} messenger={s}:{d} mad={} mad_server={s}:{d} virus={}", .{
@@ -33,10 +34,16 @@ fn mainThread(_: c.LPVOID) callconv(.winapi) c.DWORD {
     var online_ready = !state.online_enabled;
     var mad_ready = !state.mad_enabled;
     var virus_ready = !state.virus_enabled;
+    // ExA Cup automatic login (login_hook.zig): the game's send import, once.
+    var login_ready = !state.online_enabled or !state.accountReady();
+    if (!login_ready) logger.line("net_carbon ExA Cup account present", .{});
     var attempt: usize = 0;
-    while (attempt < 600 and !(online_ready and mad_ready and virus_ready)) : (attempt += 1) {
+    while (attempt < 600 and !(online_ready and mad_ready and virus_ready and login_ready)) : (attempt += 1) {
         if (!online_ready) {
             online_ready = online.install();
+        }
+        if (!login_ready) {
+            login_ready = login_hook.install();
         }
         if (!mad_ready and mad.signaturesReady()) {
             mad_ready = mad.install();
@@ -44,9 +51,9 @@ fn mainThread(_: c.LPVOID) callconv(.winapi) c.DWORD {
         if (!virus_ready) {
             virus_ready = virus.install();
         }
-        if (!(online_ready and mad_ready and virus_ready)) c.Sleep(50);
+        if (!(online_ready and mad_ready and virus_ready and login_ready)) c.Sleep(50);
     }
-    if (online_ready and mad_ready and virus_ready) logger.line("net_carbon ready", .{}) else logger.line("net_carbon incomplete online={} mad={} virus={}", .{ online_ready, mad_ready, virus_ready });
+    if (online_ready and mad_ready and virus_ready and login_ready) logger.line("net_carbon ready", .{}) else logger.line("net_carbon incomplete online={} mad={} virus={} login={}", .{ online_ready, mad_ready, virus_ready, login_ready });
     return 0;
 }
 
