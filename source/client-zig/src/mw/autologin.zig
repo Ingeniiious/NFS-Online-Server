@@ -42,7 +42,10 @@ fn field(out: []u8, len: *usize, key_eq: []const u8, value: []const u8) bool {
 /// frame (then it is sent untouched), or when there is no account.
 pub fn rewriteAuth(input: []const u8, name: []const u8, ticket: []const u8, out: []u8) ?[]const u8 {
     if (name.len == 0 or ticket.len == 0) return null;
-    if (input.len < 12 or !std.mem.eql(u8, input[0..4], "auth")) return null;
+    // `auth` is the login; `acct` is the game's own "Create account", which
+    // carries the ticket too so it makes nothing new (the server answers it
+    // with the ticket's account and the `auth` that follows signs in).
+    if (input.len < 12 or !(std.mem.eql(u8, input[0..4], "auth") or std.mem.eql(u8, input[0..4], "acct"))) return null;
     const total = std.mem.readInt(u32, input[8..12], .big);
     if (total != input.len) return null;
     var payload = input[12..];
@@ -91,6 +94,16 @@ test "NAME and PASS are replaced, every other field kept" {
     try std.testing.expectEqual(@as(u32, 7), std.mem.readInt(u32, got[4..8], .big));
     try std.testing.expectEqual(@as(u32, @intCast(got.len)), std.mem.readInt(u32, got[8..12], .big));
     try std.testing.expectEqualStrings("NAME=Racer_01\nPASS=exa1.abc.def\nPSES=mask\nSKU=PC\n\x00", got[12..]);
+}
+
+test "the game's own Create account (acct) carries the ticket too" {
+    var in_buf: [256]u8 = undefined;
+    const input = frame(&in_buf, "acct", 9, "NAME=typed\nPASS=pw\nMAIL=a@b.c\nBORN=19900101\n\x00");
+    var out: [max_frame]u8 = undefined;
+    const got = rewriteAuth(input, "Racer_01", "exa1.abc.def", &out).?;
+    try std.testing.expectEqualStrings("acct", got[0..4]);
+    try std.testing.expectEqual(@as(u32, 9), std.mem.readInt(u32, got[4..8], .big));
+    try std.testing.expectEqualStrings("NAME=Racer_01\nPASS=exa1.abc.def\nMAIL=a@b.c\nBORN=19900101\n\x00", got[12..]);
 }
 
 test "tab-separated fields and missing NAME / PASS" {

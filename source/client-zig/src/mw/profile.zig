@@ -15,7 +15,7 @@ const game_udp_port: u16 = 3658;
 pub fn tcpSend(data: []const u8, out: []u8) ?[]const u8 {
     if (!state.network_enabled) return null;
     const rewritten = autologin.rewriteAuth(data, state.accountName(), state.accountTicket(), out) orelse return null;
-    logger.line("MW auto-login: auth sent as {s}", .{state.accountName()});
+    logger.line("MW auto-login: {s} sent as {s}", .{ rewritten[0..4], state.accountName() });
     return rewritten;
 }
 

@@ -124,6 +124,36 @@ class TicketLoginTests(unittest.TestCase):
         self.assertFalse(reply.accepted)
         self.assertEqual(reply.reason, "banned")
 
+    def _create(self, password: str, name: str = "typed"):
+        return self.service.create_account(
+            {"NAME": name, "PASS": password, "MAIL": "a@example.com", "PSES": "Public Key"},
+            ClassicAuthContext(connection_id="create", client_ip="203.0.113.9", mask="Public Key"),
+        )
+
+    def test_the_games_create_account_with_a_ticket_makes_only_the_ticket_account(self) -> None:
+        """Live 2026-12-16: players pressed the game's "Create account" and were
+        refused (create_disabled; the factory keeps allow_create off). With the
+        ticket in `acct` too, it answers with the ticket's account instead."""
+        self.assertFalse(self.service.allow_create)
+        later = int(time.time()) + 600
+        reply = self._create(make_ticket("user-30", "Thirty", later))
+        self.assertTrue(reply.accepted, reply.reason)
+        self.assertEqual(reply.reason, "exa_ticket")
+        account_name = "x" + hashlib.sha256(b"user-30").hexdigest()[:24]
+        self.assertEqual(self.credentials.resolve_account(account_name).persona, "Thirty")
+        self.assertIsNone(self.credentials.resolve_account("typed"))
+        self.assertTrue(self._login(make_ticket("user-30", "Thirty", later)).accepted)
+
+    def test_create_account_without_a_good_ticket_makes_nothing(self) -> None:
+        reply = self._create("pw-typed")
+        self.assertFalse(reply.accepted)
+        self.assertEqual(reply.reason, "create_disabled")
+        reply = self._create(make_ticket("user-31", "Nobody", int(time.time()) - 5))
+        self.assertFalse(reply.accepted)
+        self.assertEqual(reply.reason, "ticket_invalid")
+        self.assertIsNone(self.credentials.resolve_account("typed"))
+        self.assertIsNone(self.credentials.resolve_account("x" + hashlib.sha256(b"user-31").hexdigest()[:24]))
+
     def test_tickets_are_off_without_a_secret(self) -> None:
         service = create_mw_auth_service(
             CredentialStore(),

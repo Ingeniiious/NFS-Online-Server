@@ -530,6 +530,24 @@ class ClassicAuthService:
             supplied,
             fixed_mask=context.mask or self.profile.fixed_mask,
         )
+        # ExA Cup automatic login: the plugin puts the launcher's ticket in
+        # the game's own "Create account" too. Nothing typed is made: the
+        # ticket's shared account answers it (as its login would), and the
+        # `auth` the game sends next signs the player in.
+        ticket = next((c for c in (supplied, *candidates) if looks_like_ticket(c)), None)
+        if ticket is not None:
+            result = self._ticket_login(ticket)
+            if not result.accepted:
+                return ClassicAuthReply(
+                    False,
+                    result.reason,
+                    (self._reject("acct", self._auth_error(result.reason)),),
+                )
+            account = self._resolve_account(result.account_name)
+            assert account is not None
+            context.account = account
+            context.persona = account.persona
+            return ClassicAuthReply(True, "exa_ticket", (self._reject("acct", 0),))
         if not self.allow_create:
             return ClassicAuthReply(False, "create_disabled", (self._reject("acct", ERROR_IMST),))
         if not identifier:
