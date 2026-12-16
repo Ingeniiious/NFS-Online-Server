@@ -9,6 +9,7 @@ import socket
 from threading import Event
 
 from carbon.accounts.credentials import CredentialStore
+from classic.exa_ticket import secret_from_env
 from carbon.accounts.identity import Identity, IdentityStore
 from common.accounts import SQLiteAccountDatabase, SQLiteSessionRegistry
 from common.enforcement import (
@@ -174,6 +175,9 @@ class CarbonApplication:
             dlc_inventory=self.dlc_inventory,
             active_sessions=self.account_sessions,
             association_members=self._association_members,
+            # ExA Cup automatic login: EXA_LOGIN_SECRET, shared with the
+            # classic service and the ExA Cup api; unset = tickets off.
+            ticket_secret=secret_from_env(),
         )
         self.messenger_ipc = (
             CarbonMessengerIPCPublisher(

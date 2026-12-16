@@ -159,6 +159,54 @@ class SQLiteCredentialStore:
     def authenticate(self, account_name: str, password: str) -> AuthenticationResult:
         return self._result(self.database.authenticate(account_name, password))
 
+    def ticket_account(
+        self,
+        account_name: str,
+        personas: tuple[str, ...],
+    ) -> AuthenticationResult:
+        """ExA Cup automatic login (classic/exa_ticket.py): the account a
+        VERIFIED ticket names, created on first use exactly as the classic
+        service creates it (random password nobody knows, persona = the first
+        of ``personas`` no other account holds), so one ExA Cup account is one
+        account across Underground 2, Most Wanted and Carbon. Banned, blocked
+        and disabled accounts are refused as a password login would be."""
+        key = self.normalize_account_name(account_name)
+
+        def own(record):
+            if record is None or self.normalize_account_name(record.account_name) != key:
+                return None
+            return record
+
+        record = own(self.database.resolve_account(account_name))
+        if record is None:
+            for persona in personas:
+                try:
+                    record = self.database.create_account(
+                        account_name,
+                        secrets.token_urlsafe(32),
+                        persona=persona,
+                        personas=(persona,),
+                    )
+                    break
+                except (SharedAccountExistsError, SharedPersonaExistsError):
+                    # Created meanwhile by a retry (or by the classic service):
+                    # use it; otherwise the name is taken, try the next one.
+                    record = own(self.database.resolve_account(account_name))
+                    if record is not None:
+                        break
+            if record is None:
+                return AuthenticationResult(False, "ticket_persona_taken")
+        if record.banned or self.database.is_email_blocked(record.email):
+            return AuthenticationResult(False, "banned")
+        if not record.enabled:
+            return AuthenticationResult(False, "disabled")
+        return AuthenticationResult(
+            True,
+            "exa_ticket",
+            record.account_name,
+            record.primary_persona,
+        )
+
 
 class SQLiteIdentityStore:
     """Persistent Carbon profile/wire IDs with local FESL session tokens."""

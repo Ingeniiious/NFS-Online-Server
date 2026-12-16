@@ -16,6 +16,7 @@ from typing import Callable
 from urllib.parse import quote
 
 from common.legal import TERMS_OF_SERVICE_TEXT, TERMS_OF_SERVICE_VERSION
+from classic.exa_ticket import looks_like_ticket, verify_ticket
 
 from carbon.accounts.credentials import (
     AuthenticationResult,
@@ -74,6 +75,11 @@ _LOGIN_ERROR_CODES = {
     "bad_password": 122,
     "missing_password": 122,
     "locked": 102,
+    # ExA Cup automatic login: a ticket that does not verify (or tickets off)
+    # is a wrong password to the game, never an unknown account to create.
+    "ticket_invalid": 122,
+    "ticket_off": 122,
+    "ticket_persona_taken": 101,
 }
 
 # NFSC has no dedicated ``acct/Login`` error state for an existing session.
@@ -91,12 +97,17 @@ _LOGIN_ERROR_MESSAGES = {
     "bad_password": "The password does not match the account",
     "missing_password": "The password does not match the account",
     "locked": "The account has been disabled. Contact Customer Support.",
+    "ticket_invalid": "The password does not match the account",
+    "ticket_off": "The password does not match the account",
+    "ticket_persona_taken": "The name you provided cannot be found",
 }
 
 _LOGIN_ERROR_FIELDS = {
     "missing_name": "name",
     "missing_password": "password",
     "bad_password": "password",
+    "ticket_invalid": "password",
+    "ticket_off": "password",
 }
 
 
@@ -173,6 +184,7 @@ class CarbonFESLService:
         active_sessions: object | None = None,
         ladder_catalog: tuple[LadderDefinition, ...] = RETAIL_LADDERS,
         association_members: Callable[[Identity, str], tuple[dict[str, str], ...]] | None = None,
+        ticket_secret: bytes | None = None,
     ) -> None:
         if int(activity_timeout_seconds) < 0:
             raise ValueError("activity_timeout_seconds must be zero or positive")
@@ -212,6 +224,8 @@ class CarbonFESLService:
         )
         self.dlc_inventory = dlc_inventory or CarbonDLCInventory.compatibility_default()
         self.active_sessions = active_sessions
+        # ExA Cup automatic login (classic/exa_ticket.py); None = off.
+        self.ticket_secret = ticket_secret
 
     def dispatch(self, frame: FESLFrame, connection: FESLConnection) -> list[FESLFrame]:
         if connection.identity is not None and self.active_sessions is not None:
@@ -1814,6 +1828,41 @@ class CarbonFESLService:
     ) -> list[FESLFrame]:
         account_name = str(fields.get("name", "") or "").strip()
         password = str(fields.get("password", "") or "")
+        # ExA Cup: the plugin puts the launcher's ticket in the game's own
+        # "Create account" too. Nothing typed is made: the ticket's shared
+        # account is resolved (or made) exactly as its Login would, and the
+        # Login the game sends next signs the player in.
+        if looks_like_ticket(password):
+            return self._ticket_add_account(password, transaction)
+        # With tickets on (the ExA Cup deployment), in-game sign-up follows
+        # the same first-login switch as Login (`[carbon] AUTH_AUTO_ENROLL`):
+        # once it is off, accounts come from the ExA Cup launcher only. A
+        # server without a ticket secret keeps upstream's open form.
+        if (
+            self.ticket_secret
+            and self.credentials is not None
+            and not getattr(self.credentials, "auto_enroll", False)
+        ):
+            log.warning(
+                "Carbon FESL account creation refused: account=%r "
+                "reason=create_disabled",
+                account_name,
+            )
+            return [
+                self._reply(
+                    "acct",
+                    {
+                        "TXN": "NuAddAccount",
+                        "localizedMessage": (
+                            '"Start the game from the ExA Cup launcher: '
+                            'it signs you in"'
+                        ),
+                        "errorCode": "120",
+                        "errorContainer.[]": "0",
+                    },
+                    transaction,
+                )
+            ]
         invalid_field = ""
         field_error = 0
         field_value = ""
@@ -2054,12 +2103,18 @@ class CarbonFESLService:
         persona = requested_name
         client_platform = ClientPlatform.UNKNOWN
         if self.authentication_mode == "password":
-            if self.credentials is None:
+            supplied = fields.get("password", "")
+            if looks_like_ticket(supplied):
+                # ExA Cup automatic login: the client plugin puts the ticket
+                # in password. It is checked ONLY as a ticket, never as a
+                # password, so a bad one can never enroll an account.
+                result = self._ticket_login(supplied)
+            elif self.credentials is None:
                 result = AuthenticationResult(False, "unknown_account")
             else:
                 result = self.credentials.authenticate(
                     requested_name,
-                    fields.get("password", ""),
+                    supplied,
                 )
             if not result.accepted:
                 log.warning(
@@ -2200,6 +2255,69 @@ class CarbonFESLService:
         # Login replies stay as-is.
         reply.update(login_platform_fields(client_platform))
         return [self._reply("acct", reply, transaction)]
+
+    def _ticket_add_account(
+        self,
+        token: str,
+        transaction: int,
+    ) -> list[FESLFrame]:
+        """The game's "Create account" carrying the launcher's ticket: the
+        ticket's account is resolved or made (never a typed one) and the
+        creation is answered as done."""
+        result = self._ticket_login(token)
+        if result.accepted:
+            return [
+                self._reply(
+                    "acct",
+                    {"TXN": "NuAddAccount"},
+                    transaction,
+                )
+            ]
+        log.warning(
+            "Carbon FESL ExA ticket refused on AddAccount: reason=%s",
+            result.reason,
+        )
+        return [
+            self._reply(
+                "acct",
+                {
+                    "TXN": "NuAddAccount",
+                    "localizedMessage": (
+                        '"Start the game from the ExA Cup launcher: '
+                        'it signs you in"'
+                    ),
+                    "errorCode": "120",
+                    "errorContainer.[]": "0",
+                },
+                transaction,
+            )
+        ]
+
+    def _ticket_login(self, token: str) -> AuthenticationResult:
+        """ExA Cup automatic login: the signed ticket names the shared account
+        (the one Most Wanted's and Underground 2's tickets use), created on
+        first use with a random password nobody knows; its persona is the ExA
+        Cup name, or a suffixed one when another account holds it. A ticket
+        that does not verify is refused outright."""
+        if not self.ticket_secret:
+            return AuthenticationResult(False, "ticket_off")
+        ticket = verify_ticket(token, self.ticket_secret)
+        if ticket is None:
+            return AuthenticationResult(False, "ticket_invalid")
+        resolve = getattr(self.credentials, "ticket_account", None)
+        if not callable(resolve):
+            return AuthenticationResult(False, "ticket_off")
+        result = resolve(
+            ticket.account_name,
+            (ticket.persona, *ticket.fallback_personas()),
+        )
+        if result.accepted:
+            log.info(
+                "Carbon FESL ExA ticket accepted: account=%r persona=%r",
+                result.account_name,
+                result.persona,
+            )
+        return result
 
     def _account_personas(
         self,
