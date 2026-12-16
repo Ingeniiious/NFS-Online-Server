@@ -127,15 +127,12 @@ class DeploymentConfigurationTests(unittest.TestCase):
             self.assertFalse((root / "runtime" / "classic.cfg").exists())
             self.assertFalse((root / "runtime" / "carbon.cfg").exists())
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_carbon_has_its_own_first_login_creation_switch(self) -> None:
-        """ExA Cup (2026-12-16): Docs/NFS-ONLINE.md §2b — Carbon's accounts
-        arrive in game while Underground 2's door stays shut (patch 0008), so
-        the carbon service reads its OWN key and inherits the global only when
-        the key is absent or "inherit"."""
+        """ExA Cup (2026-12-16, exa-cup docs/NFS-ONLINE.md 2b): Carbon's
+        accounts may arrive in game while Underground 2's door stays shut
+        (patch 0008), so the carbon service reads its OWN key and inherits the
+        global only when the key is absent or "inherit". The TOML reader
+        normalises booleans to "1"/"0"."""
         with TemporaryDirectory() as temporary:
             path = self._config(Path(temporary))
             values = read_configuration_file(path)
@@ -150,16 +147,33 @@ if __name__ == "__main__":
                 encoding="utf-8",
             )
             carbon = carbon_service_values(path)
-            self.assertEqual(carbon["AUTH_AUTO_ENROLL"], "true")
-            # And the classic games keep the global's value: u2 closed in code,
-            # mw by its own key.
-            self.assertEqual(carbon_service_values(path)["GAME"], "carbon")
+            self.assertEqual(carbon["AUTH_AUTO_ENROLL"], "1")
+            self.assertEqual(carbon["GAME"], "carbon")
+            # The classic games keep the global's value: Carbon's key opens
+            # Carbon's door only.
+            classic = classic_service_values(path, games=("u2", "mw"))
+            self.assertEqual(classic["AUTH_AUTO_ENROLL"], "0")
+            self.assertEqual(classic["U2_AUTH_AUTO_ENROLL"], "0")
+            self.assertEqual(classic["MW_AUTH_AUTO_ENROLL"], "0")
 
             path.write_text(
                 MINIMAL_CONFIG.replace(
-                    "[carbon]\n", "[carbon]\nAUTH_AUTO_ENROLL = false\n"
-                ).replace("CREATE_ACCOUNT_ON_FIRST_LOGIN = false", "CREATE_ACCOUNT_ON_FIRST_LOGIN = true"),
+                    "[carbon]\n", "[carbon]\nAUTH_AUTO_ENROLL = \"inherit\"\n"
+                ),
                 encoding="utf-8",
             )
-            self.assertEqual(carbon_service_values(path)["AUTH_AUTO_ENROLL"], "false")
+            self.assertEqual(carbon_service_values(path)["AUTH_AUTO_ENROLL"], "0")
 
+            # Closing Carbon's door while the global is open keeps it closed.
+            path.write_text(
+                MINIMAL_CONFIG.replace(
+                    "[server]\n", "[server]\nAUTH_AUTO_ENROLL = true\n"
+                ).replace(
+                    "[carbon]\n", "[carbon]\nAUTH_AUTO_ENROLL = false\n"
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(carbon_service_values(path)["AUTH_AUTO_ENROLL"], "0")
+
+if __name__ == "__main__":
+    unittest.main()
