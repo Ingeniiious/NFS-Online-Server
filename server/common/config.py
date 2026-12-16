@@ -107,6 +107,10 @@ CONFIG_DEFAULTS: dict[str, dict[str, str]] = {
         "FESL_HEARTBEAT_INTERVAL": "30",
         "MESSENGER_IPC_POLL_INTERVAL": "0.1",
         "MESSENGER_IPC_HEARTBEAT_INTERVAL": "1",
+        # ExA Cup (2026-12-16): Carbon's own first-login creation, so the
+        # carbon service can open while Underground 2's door stays shut
+        # (patch 0008); the global AUTH_AUTO_ENROLL still governs u2/mw.
+        "AUTH_AUTO_ENROLL": "inherit",
         "AUTH_LOGIN_ERROR_PROBE_CODE": "",
         "CHALLENGE_QUICK_JOIN_BEFORE_READY": "0",
         "CHALLENGE_QUICK_JOIN_AFTER_READY": "0",
@@ -1011,7 +1015,11 @@ def carbon_service_values(
         "ACCOUNT_SQLITE_BUSY_TIMEOUT_MS": global_values["ACCOUNT_SQLITE_BUSY_TIMEOUT_MS"],
         "AUTH_MODE": global_values["AUTH_MODE"],
         "AUTH_DATA": str((root / "data" / "carbon" / "auth.json").resolve()),
-        "AUTH_AUTO_ENROLL": global_values["AUTH_AUTO_ENROLL"],
+        "AUTH_AUTO_ENROLL": (
+            global_values["AUTH_AUTO_ENROLL"]
+            if carbon["AUTH_AUTO_ENROLL"].strip().casefold() == "inherit"
+            else carbon["AUTH_AUTO_ENROLL"]
+        ),
         "AUTH_FAILURE_LIMIT": global_values["AUTH_FAILURE_LIMIT"],
         "AUTH_LOCKOUT_SECONDS": global_values["AUTH_LOCKOUT_SECONDS"],
         "AUTH_LOGIN_ERROR_PROBE_CODE": carbon["AUTH_LOGIN_ERROR_PROBE_CODE"],

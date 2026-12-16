@@ -130,3 +130,36 @@ class DeploymentConfigurationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_carbon_has_its_own_first_login_creation_switch(self) -> None:
+        """ExA Cup (2026-12-16): Docs/NFS-ONLINE.md §2b — Carbon's accounts
+        arrive in game while Underground 2's door stays shut (patch 0008), so
+        the carbon service reads its OWN key and inherits the global only when
+        the key is absent or "inherit"."""
+        with TemporaryDirectory() as temporary:
+            path = self._config(Path(temporary))
+            values = read_configuration_file(path)
+            self.assertEqual(values["carbon"]["AUTH_AUTO_ENROLL"], "inherit")
+            # Absent: the global (off) still governs, exactly as before.
+            self.assertEqual(carbon_service_values(path)["AUTH_AUTO_ENROLL"], "0")
+
+            path.write_text(
+                MINIMAL_CONFIG.replace(
+                    "[carbon]\n", "[carbon]\nAUTH_AUTO_ENROLL = true\n"
+                ),
+                encoding="utf-8",
+            )
+            carbon = carbon_service_values(path)
+            self.assertEqual(carbon["AUTH_AUTO_ENROLL"], "true")
+            # And the classic games keep the global's value: u2 closed in code,
+            # mw by its own key.
+            self.assertEqual(carbon_service_values(path)["GAME"], "carbon")
+
+            path.write_text(
+                MINIMAL_CONFIG.replace(
+                    "[carbon]\n", "[carbon]\nAUTH_AUTO_ENROLL = false\n"
+                ).replace("CREATE_ACCOUNT_ON_FIRST_LOGIN = false", "CREATE_ACCOUNT_ON_FIRST_LOGIN = true"),
+                encoding="utf-8",
+            )
+            self.assertEqual(carbon_service_values(path)["AUTH_AUTO_ENROLL"], "false")
+
