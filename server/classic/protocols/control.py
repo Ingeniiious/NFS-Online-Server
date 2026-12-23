@@ -75,6 +75,7 @@ class ClassicControlContext:
     attr: str = ""
     sender: ControlSender | None = None
     close_requested: bool = False
+    waited: float = 0.0  # ExA Cup: seconds its AUTH was held for a lobby login
     mw_user_sync: int = 3
 
     @property
@@ -312,6 +313,8 @@ class ClassicControlService:
         self,
         client_ip: str,
         fields: Mapping[str, str],
+        *,
+        waited: float = 0.0,
     ) -> bool:
         requested = self._requested_persona(fields)
         return self.social.resolve_lobby(
@@ -319,6 +322,7 @@ class ClassicControlService:
             requested,
             game_id=self.profile.game_id,
             unclaimed_only=not bool(requested),
+            waited=waited,
         ) is not None
 
     def _auth(
@@ -328,12 +332,20 @@ class ClassicControlService:
         sender: ControlSender,
     ) -> ClassicControlReply:
         requested = self._requested_persona(fields)
+
+        def replaced() -> None:
+            # A newer login of this persona has its own socket: the hub closes this one.
+            context.authenticated = False
+            context.close_requested = True
+
         identity = self.social.register_control(
             context.connection_id,
             context.client_ip,
             requested,
             sender,
             game_id=self.profile.game_id,
+            on_replaced=replaced,
+            waited=context.waited,
         )
         if identity is None:
             return ClassicControlReply(

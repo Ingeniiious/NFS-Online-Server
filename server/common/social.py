@@ -23,6 +23,10 @@ from .recent_players import RecentPlayers
 log = logging.getLogger(__name__)
 
 ControlSender = Callable[[str, tuple[tuple[str, str], ...]], bool]
+# ExA Cup: a Messenger socket without a name may take over what an ended session of a persona left behind only this soon
+# after the persona's lobby login (the game opens it about half a second later). Later it can be another player at the
+# same address whose own login is not in yet, and that one waits for it as before.
+LEFT_OVER_LOGIN_WINDOW = 30.0
 
 
 def canonical_persona(value: object) -> str:
@@ -131,6 +135,8 @@ class SocialService:
         self._session_policies: dict[str, GameSessionPolicy] = {}
         self._control_senders: dict[str, tuple[str, ControlSender]] = {}
         self._controls_by_persona: dict[str, set[str]] = {}
+        self._control_lobby: dict[str, str] = {}  # Messenger socket -> the lobby connection it signed in by
+        self._control_closers: dict[str, Callable[[], None]] = {}
         self._presence: dict[str, Presence] = {}
         self._web_senders: dict[str, ControlSender] = {}
         self._friends: dict[str, set[str]] = {}
@@ -802,6 +808,7 @@ class SocialService:
         *,
         game_id: str = "",
         unclaimed_only: bool = False,
+        waited: float = 0.0,
     ) -> LobbyIdentity | None:
         peer = str(client_ip or "").strip()
         wanted = persona_key(requested_persona)
@@ -837,9 +844,41 @@ class SocialService:
                 # Stock clients often omit the persona in AUTH. Choosing the
                 # oldest unclaimed lobby login matches the normal sequence.
                 return min(unclaimed, key=lambda item: item.registered_at)
+            # ExA Cup: a persona held only by Messenger sockets of sessions that
+            # have ended. A player whose line drops never closes that socket, and
+            # it kept the name for good: every later login waited here without an
+            # answer. The newest login before the socket opened is the one that
+            # opened it (another player at the same address may be back from the
+            # same race on a socket that still works). The caller says how long
+            # the socket has waited, and only once that is long enough for its
+            # own login to have come in.
+            left_over = [
+                identity
+                for identity in candidates
+                if waited > 0
+                and identity.registered_at <= self._clock() - waited
+                and self._controls_left_over_locked(identity)
+            ]
+            if left_over:
+                return max(left_over, key=lambda item: item.registered_at)
             if unclaimed_only:
                 return None
             return candidates[0] if len(candidates) == 1 else None
+
+    def _controls_left_over_locked(self, identity: LobbyIdentity) -> bool:
+        """Whether this persona just logged in and all its Messenger sockets are of ended sessions."""
+
+        if self._clock() - identity.registered_at > LEFT_OVER_LOGIN_WINDOW:
+            return False
+        controls = self._controls_by_persona.get(persona_key(identity.persona), ())
+        return bool(controls) and not any(
+            self._control_in_session_locked(connection) for connection in controls
+        )
+
+    def _control_in_session_locked(self, connection: str) -> bool:
+        """Whether the lobby connection this Messenger socket signed in by is still there."""
+
+        return self._control_lobby.get(connection) in self._lobby_by_connection
 
     def has_lobby(self, client_ip: str, *, game_id: str = "") -> bool:
         """Return whether this peer currently has a lobby identity for a game.
@@ -866,6 +905,8 @@ class SocialService:
         sender: ControlSender,
         *,
         game_id: str = "",
+        on_replaced: Callable[[], None] | None = None,
+        waited: float = 0.0,
     ) -> LobbyIdentity | None:
         connection = str(connection_id or "").strip()
         if not connection or not callable(sender):
@@ -874,10 +915,12 @@ class SocialService:
             client_ip,
             requested_persona,
             game_id=game_id,
+            waited=waited,
         )
         if identity is None:
             return None
         key = persona_key(identity.persona)
+        replaced: list[Callable[[], None]] = []
         with self._lock:
             old = self._control_senders.get(connection)
             if old is not None:
@@ -888,8 +931,25 @@ class SocialService:
                     if not bucket:
                         self._controls_by_persona.pop(old_key, None)
             self._remember_locked(identity.persona)
+            # ExA Cup: this session's own socket is here, so what an ended one
+            # left behind goes (see resolve_lobby). A socket whose session still
+            # runs (the same player in the other game) stays.
+            for other in tuple(self._controls_by_persona.get(key, ())):
+                if other == connection or self._control_in_session_locked(other):
+                    continue
+                self._controls_by_persona[key].discard(other)
+                self._control_senders.pop(other, None)
+                self._control_lobby.pop(other, None)
+                closer = self._control_closers.pop(other, None)
+                if closer is not None:
+                    replaced.append(closer)
             self._control_senders[connection] = (key, sender)
             self._controls_by_persona.setdefault(key, set()).add(connection)
+            self._control_lobby[connection] = identity.connection_id
+            if callable(on_replaced):
+                self._control_closers[connection] = on_replaced
+        for close in replaced:
+            close()
         return identity
 
     def unregister_control(self, connection_id: str) -> None:
@@ -897,6 +957,8 @@ class SocialService:
         if not connection:
             return
         with self._lock:
+            self._control_lobby.pop(connection, None)
+            self._control_closers.pop(connection, None)
             current = self._control_senders.pop(connection, None)
             if current is None:
                 return

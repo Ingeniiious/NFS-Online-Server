@@ -17,10 +17,14 @@ from .control import (
 from .frame import ClassicEAFrame
 
 
+TAKE_OVER_WAIT = 3.0  # seconds; the game gives up on the answer after 40 to 60
+
+
 @dataclass
 class ClassicMessengerAdapterContext:
     control: ClassicControlContext
     pending_auth: EAMessengerFrame | None = None
+    pending_since: float = 0.0
 
 
 class ClassicMessengerAdapter:
@@ -113,8 +117,6 @@ class ClassicMessengerAdapter:
         *,
         now: float,
     ) -> list[bytes]:
-        del now
-
         classic = ClassicEAFrame(frame.command, frame.payload, frame.word)
         if frame.command.upper() == "AUTH" and not self.service.can_authenticate(
             context.control.client_ip,
@@ -124,6 +126,7 @@ class ClassicMessengerAdapter:
             # finishes. Keep the AUTH pending instead of rejecting a valid
             # connection merely because the lobby identity is not visible yet.
             context.pending_auth = frame
+            context.pending_since = now
             return []
         if frame.command.upper() == "PSET" and not context.control.authenticated:
             # The game also opens short, PSET-only presence connections while
@@ -160,14 +163,21 @@ class ClassicMessengerAdapter:
         *,
         now: float,
     ) -> list[bytes]:
-        del now
         pending = context.pending_auth
         if pending is None:
             return []
         classic = ClassicEAFrame(pending.command, pending.payload, pending.word)
         fields = classic.fields()
-        if not self.service.can_authenticate(context.control.client_ip, fields):
+        # ExA Cup: after this wait the socket may take a name that only an ended
+        # session still holds. Its own login, when it comes later, comes sooner.
+        waited = now - context.pending_since
+        if waited < TAKE_OVER_WAIT:
+            waited = 0.0
+        if not self.service.can_authenticate(
+            context.control.client_ip, fields, waited=waited
+        ):
             return []
+        context.control.waited = waited
         context.pending_auth = None
         reply = self.service.dispatch(
             classic,
